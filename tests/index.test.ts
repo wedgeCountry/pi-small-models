@@ -95,6 +95,9 @@ test("pi_docs/pi_skills start inactive, /pi-self toggles them, session_start tur
   extension(fakePi);
 
   assert.ok(tools.includes("pi_docs") && tools.includes("pi_skills"), "pi_docs/pi_skills should still register");
+  // The factory must not call get/setActiveTools during loading (they throw before the runtime is
+  // initialized), so the initial deactivation happens on session_start instead.
+  await handlers.get("session_start")!({}, notify);
   assert.ok(!active.includes("pi_docs") && !active.includes("pi_skills"), "pi_docs/pi_skills start inactive");
 
   const piSelf = commands.get("pi-self")!;

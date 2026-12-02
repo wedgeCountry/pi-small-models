@@ -91,7 +91,6 @@ export default function (pi: ExtensionAPI) {
     }
     pi.setActiveTools([...active]);
   };
-  setPiSelfTools(false);
 
   pi.registerCommand("pi-self", {
     description:
