@@ -25,7 +25,7 @@ Decision this plan implements: cace is **not** a fork or extension of pi-small-m
 Rules:
 
 - cace-core has **zero runtime dependencies** beyond the Node standard library. It knows nothing about Python, imports, or any language.
-- cace-py depends only on cace-core and the Node standard library. Language analysis is in-house (regex/parser-light) first; jedi/rope remain optional out-of-process upgrades behind adapter interfaces, never required.
+- cace-py depends only on cace-core, plus one **optional** native parser dependency (see §3.0). All language analysis sits behind a `PythonParser` port: the recommended path is a real AST via tree-sitter when installed, with regex-light extraction as the fallback; jedi/rope remain optional out-of-process upgrades behind the same port, never required.
 - Neither library registers Pi tools itself. Tool surface stays a host decision (micro-tools for small models; merged tools for large ones).
 
 ## 2. cace-core
@@ -157,13 +157,31 @@ Never best-effort-apply. When no read observation exists, v1 proceeds (non-stric
 
 ## 3. cace-py
 
+### 3.0 Parser port and library survey (December 2026)
+
+No TypeScript library is a true Rope/Jedi equivalent for Python — those are Python programs with Python runtimes. The TS ecosystem provides **parsers**, not semantic engines: the import closure, symbol table, and reference classification stay ours regardless of parser choice. Candidates surveyed:
+
+| Candidate | Role | Fit for cace |
+|---|---|---|
+| node-tree-sitter + tree-sitter-python | Incremental, error-tolerant AST parsing; prebuilt native bindings; official grammars for python, typescript, javascript, c-sharp | **Recommended default parser adapter** for `.py`: exact node spans for symbols and imports; ERROR/MISSING nodes make broken modules detectable and fail-closed |
+| py-ast (kriss-u) | Pure-TypeScript parser producing a CPython-compatible AST (lineno/col_offset/end positions) with unparse support | Zero-native-dependency alternative; young project, needs vetting against CPython fixtures before adoption |
+| typescript compiler API / ts-morph | Full TS/JS AST plus type checker; ts-morph adds rename and find-references refactoring | Future cace-ts profile; the host already depends on `typescript ^5.6` |
+| oxc / swc (napi bindings) | Very fast Rust JS/TS parsers (oxc ~3x swc); no full type checker | Only if ts-morph parse speed becomes a bottleneck; not v1 |
+| @ast-grep/napi | Structural pattern search/rewrite across many languages via napi-rs | Possible structural-find helper later; pattern-level, not semantic |
+| magic-string | Index-based application of many small edits with sourcemaps; tiny, stable, MIT | Candidate for compound edit application and delta rendering (host-side or core micro-delta); decide at C3 |
+| jedi / rope (subprocess) | Full semantic engines | Deferred out-of-process adapters (P4), unchanged |
+
+Decision: cace-py exposes a `PythonParser` port (`parse(src) -> { imports, symbols, spans, errorNodes }`). tree-sitter ships as an optional dependency and is the recommended adapter; regex-light import extraction is the fallback, not the primary. This replaces the earlier "regex/parser-light first" stance: exact spans and ERROR-node detection serve precision (stamps, symbol table, relocation), and precision outranks the zero-dependency ideal — the ideal survives as the fallback path.
+
 ### 3.1 Repository layout
 
 ```
 cace-py/
   package.json          # depends on cace-core only
   src/
-    imports/parseImports.ts      # regex import extraction: "import a.b", "from a.b import c", relative "from . import x"
+    parser/port.ts               # PythonParser interface: parse(src) -> { imports, symbols, spans, errorNodes }
+    parser/treeSitter.ts          # adapter over node-tree-sitter + tree-sitter-python (optional dependency)
+    parser/fallback.ts            # regex-light import + outline extraction when tree-sitter is absent
     imports/graph.ts             # module -> imported modules (resolved against root; non-existent targets ignored)
     closure.ts                   # importersOf(module), closureStamps(modules) — the reverse-import closure
     symbols/outline.ts            # tolerant top-level/class/function outline for symbol minting
@@ -179,13 +197,15 @@ cace-py/
 
 ### 3.2 Contracts
 
+`parser/port.ts` is the single entry point for all Python parsing; `closure`, `symbols`, and `relocation` consume its output, never raw source, so the parser can be swapped without touching them. A module with error nodes is reported as unparseable: symbol minting and relocation refuse it (fall back to invalidation) while import edges from other modules still flow.
+
 `closure.ts` implements spec §3.1: when module M changes, every observation stamping M is invalid; a resolve answer spanning a symbol carries stamps for the definition module plus every import site module (`importersOf`, transitively bounded by what the answer actually references).
 
 `relocation.ts` implements spec §3.4 verbatim: (1) before hunk -> unchanged; (2) after hunk -> shift by delta; (3) overlap -> invalidate. Half-open `[start, end)`; zero-length insert at `start` shifts, at `end` does not; multi-hunk processed from file end backward; rename succession via a `renamed` map; whole-file rewrite invalidates all regions; undo runs the rule in reverse. Invalidation is always the safe fallback: relocation never risks a wrong pointer.
 
 ### 3.3 Phases
 
-**P1 — import graph + closure (1 week).** *Acceptance: the pkg/auth -> pkg/billing fixture yields the right `importersOf`; editing auth invalidates exactly the observations spanning the symbol or its import sites; relative imports handled; dynamic imports (`importlib`) documented as fail-open.*
+**P1 — import graph + closure (1 week).** *Acceptance: the pkg/auth -> pkg/billing fixture yields the right `importersOf`; editing auth invalidates exactly the observations spanning the symbol or its import sites; relative imports handled; dynamic imports (`importlib`) documented as fail-open. Import extraction runs through the tree-sitter adapter with exact spans; a fixture with a syntax error reports error nodes and is refused for minting.*
 
 **P2 — symbol table + region relocation (2 weeks).** *Acceptance: Sym ids stable across non-touching edits; all six relocation edge conventions covered by tests; relocation never produces a wrong pointer (property-based spot checks).*
 
@@ -226,8 +246,9 @@ Sequencing rationale unchanged from the spec: the safety core ships with no engi
 
 | Risk | Mitigation |
 |---|---|
-| Regex import parsing misses dynamic imports | fail-open: those edges absent from closure, so validity is over-approximated, never wrong; document per-module |
-| Outline parser breaks on syntax errors | tolerant parsing; symbol table marks modules as unparseable and refuses relocation there (fall back to invalidation) |
+| Dynamic imports invisible to any syntax parser | fail-open: those edges absent from closure, so validity is over-approximated, never wrong; document per-module |
+| Module has syntax errors | tree-sitter is error-tolerant: ERROR/MISSING nodes are detected and mark the module unparseable; minting and relocation refuse it (fall back to invalidation); the regex-light fallback reports the same state |
+| tree-sitter native bindings unavailable on a platform | optional dependency: absence degrades to the regex-light fallback automatically; CI runs both paths |
 | Whole-content journal snapshots grow | ring cap; patch-based entries behind the same API when metrics justify |
 | sha256 default vs spec's blake3 | hasher is injectable; blake3 swap is a one-line change once a dependency-free option is chosen |
 
@@ -238,3 +259,5 @@ Sequencing rationale unchanged from the spec: the safety core ships with no engi
 - SHA-256 (32-byte truncated) as default stamp hash: zero-dependency; blake3 per spec remains the swap-in via the injectable hasher.
 - One read observation per file in v1: matches the proven Claude Code `readFileState` model; region stamps deferred behind the same ledger API.
 - Non-strict CAS in v1 (no read observation -> proceed): avoids breaking the host's existing behavior; strict mode is a host flag after M2.
+- Real AST parsing over regex-only for cace-py (December 2026): tree-sitter + tree-sitter-python behind a PythonParser port as an optional dependency, regex-light as fallback. Reason: exact spans and ERROR-node detection serve precision; the earlier "regex/parser-light first" stance is superseded.
+- TS/JS analysis (future cace-ts) stays on the typescript compiler API, wrapped by ts-morph if convenience wins: the host already depends on typescript, and it is the only TS/JS option with a real type checker (Jedi's actual counterpart). oxc/swc are speed fallbacks only.
