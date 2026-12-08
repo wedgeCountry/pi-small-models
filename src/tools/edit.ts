@@ -6,11 +6,18 @@ import {withFileMutationQueue} from "../backend/mutationQueue.ts";
 import { renderLine } from "../backend/renderCall.ts";
 import { createTool } from "../backend/createTool.ts";
 import { toolError } from "../backend/formatError.ts";
+import { computeDelta, renderDelta } from "../cace/core/index.ts";
+import { commitForMutation, gateForMutation, isGatedTarget } from "../cace/host/index.ts";
 
 export interface EditOptions {
   /** If true, replace every occurrence of oldText instead of requiring a unique match. */
   allowMultipleMatches?: boolean;
   signal?: AbortSignal;
+}
+
+export interface EditOutcome {
+  /** Micro-delta notification fragment (e.g. `pkg/mod.py +12/-9 lines 40-58`), set only when the cace gate is active for the target. */
+  delta?: string;
 }
 
 export interface EditSpec {
@@ -173,11 +180,14 @@ export async function editFile(
   oldText: string,
   newText: string,
   opts: EditOptions = {}
-): Promise<void> {
+): Promise<EditOutcome> {
   const filePath = sb.resolve(target);
+  const gated = isGatedTarget(target);
+  const outcome: EditOutcome = {};
 
   await withFileMutationQueue(filePath, async () => {
     const content = await readForEdit(filePath, target, opts.signal);
+    if (gated) await gateForMutation(filePath, "edit", { previousContent: content });
     const eol = detectLineEnding(content);
 
     // Normalize line endings for both content and edit parameters
@@ -232,7 +242,13 @@ export async function editFile(
     );
     
     await fs.writeFile(filePath, restoreLineEndings(updated, eol), { encoding: "utf8", signal: opts.signal });
+    if (gated) {
+      await commitForMutation(filePath, "edit");
+      outcome.delta = renderDelta(target, computeDelta(content, updated));
+    }
   });
+
+  return outcome;
 }
 
 export function registerEditTool(pi: ToolRegistry) {
@@ -243,13 +259,13 @@ export function registerEditTool(pi: ToolRegistry) {
         if (params.oldText === undefined || params.newText === undefined) {
           throw toolError("edit", "Specify oldText and newText", { path: params.path });
         }
-        await editFile(sandboxFor(cwd), params.path, params.oldText, params.newText, {
+        const outcome = await editFile(sandboxFor(cwd), params.path, params.oldText, params.newText, {
           allowMultipleMatches: params.allowMultipleMatches,
           signal,
         });
 
         return {
-          content: [{ type: "text", text: `Successfully edited ${params.path}.` }],
+          content: [{ type: "text", text: `Successfully edited ${params.path}.${outcome.delta ? ` (${outcome.delta})` : ""}` }],
           details: {},
         };
       },

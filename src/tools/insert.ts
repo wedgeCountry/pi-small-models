@@ -6,6 +6,7 @@ import { withFileMutationQueue } from "../backend/mutationQueue.ts";
 import { renderLine } from "../backend/renderCall.ts";
 import { createTool } from "../backend/createTool.ts";
 import { toolError } from "../backend/formatError.ts";
+import { commitForMutation, gateForMutation, isGatedTarget } from "../cace/host/index.ts";
 
 export interface InsertOptions {
   signal?: AbortSignal;
@@ -24,6 +25,7 @@ export async function insertText(sb: Sandbox, target: string, line: number, text
   }
 
   const filePath = sb.resolve(target);
+  const gated = isGatedTarget(target);
 
   await withFileMutationQueue(filePath, async () => {
     let content: string;
@@ -45,8 +47,11 @@ export async function insertText(sb: Sandbox, target: string, line: number, text
       throw toolError("insert", `line ${line} is past the end of "${filePath}" (${lines.length} line(s))`, { path: target, line, text });
     }
 
+    if (gated) await gateForMutation(filePath, "insert", { previousContent: content });
+
     lines.splice(line, 0, ...text.split(/\r\n|\n/));
     await fs.writeFile(filePath, lines.join(eol), { encoding: "utf8", signal: opts.signal });
+    if (gated) await commitForMutation(filePath, "insert");
   });
 }
 
