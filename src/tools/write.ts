@@ -7,6 +7,7 @@ import { withFileMutationQueue } from "../backend/mutationQueue.ts";
 import { renderLine } from "../backend/renderCall.ts";
 import { createTool } from "../backend/createTool.ts";
 import { toolError } from "../backend/formatError.ts";
+import { commitForMutation, gateForMutation, isGatedTarget } from "../cace/host/index.ts";
 
 export interface WriteOptions {
   signal?: AbortSignal;
@@ -24,6 +25,7 @@ export interface WriteOptions {
  */
 export async function writeFile(sb: Sandbox, target: string, content: string, opts: WriteOptions = {}): Promise<void> {
   const filePath = sb.resolve(target);
+  const gated = isGatedTarget(target);
   await withFileMutationQueue(filePath, async () => {
     opts.signal?.throwIfAborted();
 
@@ -35,6 +37,7 @@ export async function writeFile(sb: Sandbox, target: string, content: string, op
     }
 
     opts.signal?.throwIfAborted();
+    if (gated) await gateForMutation(filePath, "write");
     try {
       // fs.writeFile natively honors `signal`, unlike fs.rm/fs.mkdir — no manual abort plumbing
       // needed here.
@@ -43,6 +46,7 @@ export async function writeFile(sb: Sandbox, target: string, content: string, op
       if ((err as NodeJS.ErrnoException).name === "AbortError") throw err;
       throw toolError("write", `Could not write file "${filePath}": ${(err as Error).message}`, { path: target });
     }
+    if (gated) await commitForMutation(filePath, "write");
   });
 }
 

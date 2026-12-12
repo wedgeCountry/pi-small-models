@@ -22,6 +22,8 @@ import {INJECTION_GUARD_RULES} from "./src/injectionGuard.ts";
 import {TOOL_EFFICIENCY_GUIDELINES} from "./src/toolEfficiency.ts";
 import {setDebugMode} from "./src/backend/formatError.ts";
 import {resetSkillsCache} from "./src/sandbox/piRoots.ts";
+import {registerPythonProfile} from "./src/cace/py/profile.ts";
+import {resetCaceSession, setCaceGateEnabled} from "./src/cace/host/index.ts";
 import {getSandboxState, setSandboxState, type SandboxState} from "./src/sandbox/sandbox.ts";
 import {createGatedRegistry, createPermissionGate} from "./src/sandbox/permissionGate.ts";
 import {
@@ -53,6 +55,17 @@ export default function (pi: ExtensionAPI) {
     default: false,
   });
   setDebugMode(pi.getFlag("debug") === true);
+
+  // cace gate (doc/cace-spec.md): opt-in. When on, read records observations and edit/write/insert
+  // on Python files pass the CAS gate — a write fails with STALE_BASE when the file changed since
+  // the last read — and edit results carry a micro-delta. Off by default until proven.
+  pi.registerFlag("cace-gate", {
+    description: "Enable the cace CAS gate for Python files: read records observations; edit/write/insert on .py files fail with STALE_BASE if the file changed since the last read (default: off).",
+    type: "boolean",
+    default: false,
+  });
+  registerPythonProfile();
+  setCaceGateEnabled(pi.getFlag("cace-gate") === true);
 
   // Every tool registered through `tools` is gated: with the sandbox off, it asks before running.
   const {registry: tools, gatedTools} = createGatedRegistry(pi);
@@ -198,6 +211,8 @@ export default function (pi: ExtensionAPI) {
     // Same for the discovered pi skills: a new session may sit in another directory, project trust may
     // have been granted or `/reload` may have installed packages since the last lookup.
     resetSkillsCache();
+    // Same for the cace ledger/stamp cache: a new session starts with a clean knowledge state.
+    resetCaceSession();
   });
 
   pi.on("tool_call", createPermissionGate(gatedTools));

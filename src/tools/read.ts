@@ -8,6 +8,7 @@ import { createTool } from "../backend/createTool.ts";
 import { toolError, isToolFormattedError } from "../backend/formatError.ts";
 import { DEFAULT_MAX_LINES, DEFAULT_MAX_BYTES, capLines } from "../backend/capOutput.ts";
 import { createReadTool } from "@earendil-works/pi-coding-agent";
+import { isGatedTarget, recordReadObservation } from "../cace/host/index.ts";
 
 /**
  * Decodes `buffer` to text, honoring BOMs so UTF-8/UTF-16 files keep their real characters
@@ -338,6 +339,8 @@ export function registerReadTool(pi: ToolRegistry) {
         const sb = sandboxFor(cwd);
 
         const result = await readFile(sb, params.path, { offset: params.offset, limit: params.limit, uncapped: params.uncapped, signal });
+
+        if (isGatedTarget(params.path)) await recordReadObservation(sb.resolve(params.path));
 
         let text = result.lines.map((l) => `${l.line}:${l.text}`).join("\n");
         if (result.truncated) {
